@@ -21,7 +21,6 @@ jobs:
           echo "--- toolchain ---"
           clang --version | head -2
           ld.lld --version
-          which clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip
 
       - name: Clone kernel source
         run: |
@@ -31,6 +30,17 @@ jobs:
             kernel
           cd kernel
           grep -E "^(VERSION|PATCHLEVEL|SUBLEVEL)" Makefile
+          echo "--- 检查 oplus_cpu ---"
+          ls -d kernel/oplus_cpu 2>/dev/null || echo "  oplus_cpu 不存在（预期）"
+
+      - name: Patch missing vendor Kconfig
+        run: |
+          cd kernel
+          echo "--- 注释掉缺失的 oplus_cpu/Kconfig 引用 ---"
+          grep -n "oplus_cpu" init/Kconfig || true
+          sed -i 's|^\([[:space:]]*source "kernel/oplus_cpu/sched/Kconfig"\)|# \1|' init/Kconfig
+          echo "--- 修补后 ---"
+          grep -n "oplus_cpu" init/Kconfig || echo "  已注释"
 
       - name: Apply config
         run: |
