@@ -1,0 +1,65 @@
+name: Build gglwb_mem.ko for OnePlus12
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev cpio rsync zip
+          clang --version || true
+
+      - name: Clone kernel source
+        run: |
+          git clone --depth 1 \
+            -b oneplus/sm8650_b_16.0.0_oneplus12 \
+            https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8650 \
+            kernel
+          cd kernel
+          grep -E "^(VERSION|PATCHLEVEL|SUBLEVEL)" Makefile
+
+      - name: Apply config
+        run: |
+          cp kernel.config kernel/.config
+          cd kernel
+          make ARCH=arm64 LLVM=1 olddefconfig
+          grep -E "CONFIG_MODVERSIONS|CONFIG_MODULE_SIG" .config || true
+
+      - name: modules_prepare
+        run: |
+          cd kernel
+          make -j$(nproc) ARCH=arm64 LLVM=1 modules_prepare
+
+      - name: Build module
+        run: |
+          mkdir -p build_drv
+          cp code/gglwb_mem/gglwb_mem.c build_drv/
+          cp code/gglwb_mem/gglwb_mem_uapi.h build_drv/
+          printf 'obj-m += gglwb_mem.o\n' > build_drv/Makefile
+          printf 'all:\n\t$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm64 LLVM=1 modules\n' >> build_drv/Makefile
+          printf 'clean:\n\t$(MAKE) -C $(KDIR) M=$(PWD) clean\n' >> build_drv/Makefile
+          cd build_drv
+          make KDIR=$GITHUB_WORKSPACE/kernel -j$(nproc)
+
+      - name: Verify vermagic
+        run: |
+          ls -la build_drv/*.ko
+          modinfo build_drv/gglwb_mem.ko | grep -E "vermagic|name|license" || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gglwb_mem-ko
+          path: build_drv/*.ko
+          retention-days: 30
