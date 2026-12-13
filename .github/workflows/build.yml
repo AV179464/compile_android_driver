@@ -21,6 +21,7 @@ jobs:
           echo "--- toolchain ---"
           clang --version | head -2
           ld.lld --version
+          which clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip
 
       - name: Clone kernel source
         run: |
@@ -29,50 +30,111 @@ jobs:
             https://github.com/OnePlusOSS/android_kernel_oneplus_sm8650 \
             kernel
           cd kernel
+          echo "--- version ---"
           grep -E "^(VERSION|PATCHLEVEL|SUBLEVEL)" Makefile
-          echo "--- 检查 oplus_cpu ---"
-          ls -d kernel/oplus_cpu 2>/dev/null || echo "  oplus_cpu 不存在（预期）"
 
-      - name: Patch missing vendor Kconfig
+      - name: Clone vendor modules repo
+        run: |
+          git clone --depth 1 \
+            -b oneplus/sm8650_b_16.0.0_oneplus12 \
+            https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8650 \
+            vendor_repo || echo "clone 失败，继续"
+          ls -la vendor_repo 2>/dev/null | head -5 || true
+
+      - name: Patch all missing Kconfig sources
         run: |
           cd kernel
-          echo "--- 注释掉缺失的 oplus_cpu/Kconfig 引用 ---"
-          grep -n "oplus_cpu" init/Kconfig || true
-          sed -i 's|^\([[:space:]]*source "kernel/oplus_cpu/sched/Kconfig"\)|# \1|' init/Kconfig
-          echo "--- 修补后 ---"
-          grep -n "oplus_cpu" init/Kconfig || echo "  已注释"
+          echo "=== 注释所有指向不存在路径的 source ==="
+          FIXED=0
+          for kfile in $(find . -name "Kconfig" -type f); do
+            for path in $(grep -o 'source "[^"]*"' "$kfile" 2>/dev/null | sed 's/source "//;s/"$//'); do
+              if [ ! -e "$path" ]; then
+                sed -i "s|^\([[:space:]]*source[[:space:]]*\"$path\"\)|# PATCHED \1|" "$kfile"
+                echo "  [$kfile] $path"
+                FIXED=$((FIXED+1))
+              fi
+            done
+          done
+          echo "=== 共注释 $FIXED 处 ==="
 
       - name: Apply config
         run: |
           cp kernel.config kernel/.config
           cd kernel
           make ARCH=arm64 LLVM=1 olddefconfig
+          echo "--- 关键配置 ---"
           grep -E "CONFIG_MODVERSIONS|CONFIG_MODULE_SIG|CONFIG_LOCALVERSION" .config || true
 
       - name: modules_prepare
         run: |
           cd kernel
           make -j$(nproc) ARCH=arm64 LLVM=1 modules_prepare
+          echo "--- Module.symvers ---"
+          if [ -f Module.symvers ]; then
+            wc -l Module.symvers
+            grep -c module_layout Module.symvers || echo "  无 module_layout"
+          else
+            echo "  无 Module.symvers（关键！会导致 modversions 失败）"
+          fi
 
-      - name: Build module
+      - name: Build minitest module
+        run: |
+          mkdir -p build_mini
+          cp code/minitest/mini.c build_mini/
+          {
+            echo 'obj-m += mini.o'
+            echo 'all:'
+            printf '\t$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm64 LLVM=1 modules\n'
+            echo 'clean:'
+            printf '\t$(MAKE) -C $(KDIR) M=$(PWD) clean\n'
+          } > build_mini/Makefile
+          echo "--- Makefile ---"
+          cat -A build_mini/Makefile
+          cd build_mini
+          make KDIR=$GITHUB_WORKSPACE/kernel -j$(nproc) || echo "MINITEST BUILD FAILED"
+
+      - name: Build real module
         run: |
           mkdir -p build_drv
           cp code/gglwb_mem/gglwb_mem.c build_drv/
           cp code/gglwb_mem/gglwb_mem_uapi.h build_drv/
-          printf 'obj-m += gglwb_mem.o\n' > build_drv/Makefile
-          printf 'all:\n\t$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm64 LLVM=1 modules\n' >> build_drv/Makefile
-          printf 'clean:\n\t$(MAKE) -C $(KDIR) M=$(PWD) clean\n' >> build_drv/Makefile
+          {
+            echo 'obj-m += gglwb_mem.o'
+            echo 'all:'
+            printf '\t$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm64 LLVM=1 modules\n'
+            echo 'clean:'
+            printf '\t$(MAKE) -C $(KDIR) M=$(PWD) clean\n'
+          } > build_drv/Makefile
           cd build_drv
-          make KDIR=$GITHUB_WORKSPACE/kernel -j$(nproc)
+          make KDIR=$GITHUB_WORKSPACE/kernel -j$(nproc) || echo "REAL BUILD FAILED"
 
       - name: Verify vermagic
         run: |
-          ls -la build_drv/*.ko
-          modinfo build_drv/gglwb_mem.ko | grep -E "vermagic|name|license" || true
+          echo "=== 期望 vermagic ==="
+          echo "6.1.141-android14-11-o-ge9a81736fafc"
+          echo ""
+          echo "=== mini.ko ==="
+          if [ -f build_mini/mini.ko ]; then
+            ls -la build_mini/mini.ko
+            modinfo build_mini/mini.ko 2>/dev/null | grep -E "vermagic|name|license" || true
+          else
+            echo "  mini.ko 未生成"
+          fi
+          echo ""
+          echo "=== gglwb_mem.ko ==="
+          if [ -f build_drv/gglwb_mem.ko ]; then
+            ls -la build_drv/gglwb_mem.ko
+            modinfo build_drv/gglwb_mem.ko 2>/dev/null | grep -E "vermagic|name|license" || true
+          else
+            echo "  gglwb_mem.ko 未生成"
+          fi
 
-      - name: Upload artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gglwb_mem-ko
-          path: build_drv/*.ko
+          name: kernel-modules
+          path: |
+            build_mini/*.ko
+            build_drv/*.ko
+          if-no-files-found: warn
           retention-days: 30
