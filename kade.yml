@@ -1,0 +1,76 @@
+name: Build gglwb_mem.ko for OnePlus12
+
+on:
+  workflow_dispatch:        # 手动触发
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 准备内核配置
+        run: |
+          echo "config 文件:"
+          ls -la kernel.config || echo "缺少 kernel.config"
+          head -5 kernel.config || true
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev \
+            clang-17 lld-17 llvm-17 \
+            cpio rsync zip git make
+          clang-17 --version
+          ld.lld-17 --version
+
+      - name: 克隆内核源码
+        run: |
+          git clone --depth 1 \
+            -b oneplus/sm8650_b_16.0.0_oneplus12 \
+            https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8650 \
+            kernel
+          cd kernel
+          grep -E "^(VERSION|PATCHLEVEL|SUBLEVEL)" Makefile
+
+      - name: 应用配置
+        run: |
+          cp kernel.config kernel/.config
+          cd kernel
+          make ARCH=arm64 LLVM=1 olddefconfig
+          grep -E "CONFIG_MODVERSIONS|CONFIG_MODULE_SIG" .config || true
+
+      - name: modules_prepare
+        run: |
+          cd kernel
+          make -j$(nproc) ARCH=arm64 LLVM=1 modules_prepare
+
+      - name: 编译驱动
+        run: |
+          mkdir -p build_drv
+          cp code/gglwb_mem/*.c code/gglwb_mem/*.h build_drv/ 2>/dev/null || true
+          # 用 printf 生成 Makefile（tab 是 Makefile 语法必需）
+          printf 'obj-m += gglwb_mem.o\n' > build_drv/Makefile
+          printf 'all:\n\t$(MAKE) -C $(KDIR) M=$(PWD) ARCH=arm64 LLVM=1 modules\n' >> build_drv/Makefile
+          printf 'clean:\n\t$(MAKE) -C $(KDIR) M=$(PWD) clean\n' >> build_drv/Makefile
+          cat build_drv/Makefile
+          cd build_drv
+          make KDIR=$GITHUB_WORKSPACE/kernel -j$(nproc)
+
+      - name: 验证 vermagic
+        run: |
+          ls -la build_drv/*.ko
+          modinfo build_drv/gglwb_mem.ko | grep -E "vermagic|name|license" || true
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: gglwb_mem-ko
+          path: build_drv/*.ko
+          retention-days: 30

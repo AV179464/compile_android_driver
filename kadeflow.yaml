@@ -1,70 +1,60 @@
-project:
-  name: "ci-kade"                  # lyenv project name
-  plugin: "kade"                   # plugin name
+# ============================================================================
+# 一加12 (SM8650) non-GKI 内核驱动在线编译配置
+#
+# 目标: gglwb_mem.ko  匹配 6.1.141-android14-11-o-ge9a81736fafc
+# ============================================================================
 
-# kade base config (overrides merged into kade plugin config.yaml)
+project:
+  name: "kade-gglwb-oneplus12"
+  plugin: "kade"
+
 kade:
   config_overrides:
     kernel:
-      flavor: "gki"                # gki | non_gki
-
-    gki:
-      android_version: 14
-      kernel_version: "6.1"
-      target_arch: "aarch64"
-
-      driver:
-        project_name: "file_copy"
-        in_tree: false
-        external_src_dir: "${GITHUB_WORKSPACE}/code"
-        module_name: "file_copy.ko"
-        overwrite: true
-
-      # optional: Bazel args for >13
-      build:
-        bazel:
-          args: ["--config=fast"]
+      flavor: "non_gki"          # 一加/OPPO 定制内核，非 GKI
 
     non_gki:
+      # 内核源码来源：直接用 OnePlusOSS 官方仓库
       source:
-        type: "zip"                # repo | local | zip
-        zip_path: "${GITHUB_WORKSPACE}/kernel.zip"
-        zip_strip_root: true
+        type: "repo"
+        repo_url: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8650"
+        repo_branch: "oneplus/sm8650_b_16.0.0_oneplus12"
+        repo_depth: 1
 
+      # 编译方式
       build:
-        mode: "script"
-        script: "build.sh"
-        args: []
-        artifacts_dir: "out"
+        mode: "make"
+        # 内核编译必需的目标
+        prepare_targets:
+          - "olddefconfig"
+          - "modules_prepare"
+        # 外部模块目录
+        external_module_dir: "${GITHUB_WORKSPACE}/code/gglwb_mem"
+        module_makefile: "Makefile"
+        make_args:
+          - "ARCH=arm64"
+          - "LLVM=1"
+        jobs: 4
+        artifacts_dir: "${GITHUB_WORKSPACE}/code/gglwb_mem"
 
+      # 内核配置：从仓库里的 config 文件读取
+      config:
+        source: "file"
+        path: "${GITHUB_WORKSPACE}/kernel.config"
 
-# ABI control (optional but supported)
+    toolchain:
+      llvm: true
+      clang_version: "17"
+      lld_version: "17"
+
+# ABI 处理：non-GKI 一般不启用
 abi:
-  upstream_patch: true             # always recommended for CI
-  # one of the following (optional):
-  symbols_file: "${GITHUB_WORKSPACE}/abi.symbols"
-  # or inline list:
-  # symbols:
-  #   - register_kprobe
-  #   - unregister_kprobe
-  sort: false
-  replace: false
+  upstream_patch: false
 
-# Default CI flow: build + export (minimal, as you requested)
 flow:
   steps:
     - "kade prepare"
     - "kade deps"
     - "kade sync"
-    - "kade abi_upstream"
-    # abi step is injected automatically by runner if abi.symbols_file or abi.symbols provided
     - "kade build"
     - "kade export"
-  post_commands: []                # users can add extra commands here, e.g. compile_commands/img unpack
-
-artifacts:
-  name: "kade-artifacts"
-  paths:
-    - "${LYENV_HOME}/workspace/exports/**"
-    - "${LYENV_HOME}/workspace/**/compile_commands.json"
-    - "${GITHUB_WORKSPACE}/img_out/**"     # if user adds img unpack to post_commands

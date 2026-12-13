@@ -1,287 +1,80 @@
-# kade – Android Kernel Driver Automation (lyenv-based)
+# gglwb_mem.ko 在线编译 —— 一加12 (SM8650)
 
-**Read this in other languages: [English](README.md), [中文](README_zh.md).**
+编译匹配 `6.1.141-android14-11-o-ge9a81736fafc` 的 `gglwb_mem.ko` 内核驱动。
 
-kade is an Android kernel driver automation framework built on top of **lyenv**.
-It provides a **configuration-driven, reproducible** workflow for building
-**GKI** and **non-GKI** kernels locally and in CI (GitHub Actions).
+## 文件结构
 
-This repository is designed to work with:
-
-- **lyenv**: https://github.com/systemnb/lyenv
-- **kade plugin** https://github.com/systemnb/lyenv-plugin-center
-
----
-
-## Features
-
-- ✅ GKI and non-GKI kernel support
-- ✅ Single configuration file (`kadeflow.yaml`)
-- ✅ GitHub Actions ready
-- ✅ External or in-tree driver integration
-- ✅ ABI upstream patching and ABI symbol export
-- ✅ Artifact export (modules, images, dist outputs)
-- ✅ Optional post-build commands (compile_commands, image unpack, etc.)
-
----
-
-## Recommended Repository Layout
-
-```text
-.
-├── code/                     # Driver source directory (external driver)
-│   ├── Makefile
-│   ├── mydriver.c
-│   └── Kconfig               # optional
-│
-├── abi.symbols               # ABI symbols (optional, recommended)
-├── kadeflow.yaml             # Main automation configuration
-│
-├── .github/
-│   └── workflows/
-│       └── kade.yml          # GitHub Actions workflow
-│
+```
+├── code/gglwb_mem/          驱动源码
+│   ├── gglwb_mem.c
+│   ├── gglwb_mem_uapi.h
+│   └── Makefile
+├── kernel.config            从手机提取的内核配置 (6.1.141)
+├── kadeflow.yaml            kade 配置
 ├── README.md
-└── README_zh.md
+└── .github/workflows/
+    └── kade.yml             GitHub Actions 工作流
 ```
 
----
+## 使用方法
 
-## Driver Source Directory
+1. 新建一个 GitHub 仓库（可以是 private）
+2. 把本目录所有文件推到仓库
+3. 打开仓库的 **Actions** 标签
+4. 选择 **Build gglwb_mem.ko for OnePlus12**
+5. 点 **Run workflow**
+6. 等 20-40 分钟
+7. 在运行结果的 **Artifacts** 里下载 `gglwb_mem-ko`
 
-When using an **external driver**, kade treats **one directory in the repository**
-as the driver source directory.
+## 关键参数
 
-### Recommended convention
+| 项 | 值 |
+|---|---|
+| 内核源码 | `OnePlusOSS/android_kernel_common_oneplus_sm8650` |
+| 分支 | `oneplus/sm8650_b_16.0.0_oneplus12` |
+| 内核版本 | 6.1.141 |
+| 编译器 | clang 17 + LLD 17 |
+| 架构 | arm64 |
+| 目标 vermagic | `6.1.141-android14-11-o-ge9a81736fafc` |
 
-```
-code/
-```
+## 编译成功后
 
-Configured via:
+下载 `.ko`，推到手机：
 
-```yaml
-gki:
-  driver:
-    in_tree: false
-    external_src_dir: "${GITHUB_WORKSPACE}/code"
-```
-
-Only this directory will be copied into the kernel source tree.
-Other repository files are ignored.
-
-> The directory name is **not hardcoded**. Any path may be used.
-
----
-
-## Providing ABI Symbols (Recommended)
-
-ABI symbols should be version-controlled and reviewed like source code.
-
-### Recommended method: repository file
-
-Create a file such as:
-
-```text
-abi.symbols
+```sh
+adb push gglwb_mem.ko /data/local/tmp/
+su
+insmod /data/local/tmp/gglwb_mem.ko
+ls -l /dev/gglwb_mem
 ```
 
-Example:
+**验证 vermagic：**
 
-```text
-# ABI symbols required by this driver
-register_kprobe
-unregister_kprobe
-kallsyms_lookup_name
+```sh
+modinfo /data/local/tmp/gglwb_mem.ko | grep vermagic
 ```
 
-Reference it in `kadeflow.yaml`:
+必须包含 `6.1.141-android14-11-o-ge9a81736fafc`。
 
-```yaml
-abi:
-  upstream_patch: true
-  symbols_file: "${GITHUB_WORKSPACE}/abi.symbols"
-```
+## 如果失败
 
-kade will automatically execute:
+看 Actions 日志里的具体错误：
 
-```bash
-kade abi_upstream
-kade abi --file abi.symbols
-```
+- **`config 文件缺少`** → 检查 `kernel.config` 是否存在
+- **`olddefconfig 失败`** → 配置与源码不匹配，换分支试试
+- **`modules_prepare 失败`** → 源码缺依赖，看错误装包
+- **`编译驱动失败`** → 驱动源码 API 不兼容，看具体报错
+- **`vermagic 不匹配`** → 源码分支不对
 
-before building.
+### 备选分支
 
----
+如果 `b_16.0.0_oneplus12` 编译有问题，试：
 
-## kadeflow.yaml (Main Configuration)
+- `oneplus/sm8650_v_15.0.0_oneplus12`  (6.1.118)
+- `oneplus/sm8650_u_14.0.0_oneplus12`  (6.1.57)
 
-`kadeflow.yaml` is the **single source of truth** for CI and automation.
-All kade configuration is derived from this file.
+## 说明
 
----
-
-## GKI Configuration
-
-```yaml
-kade:
-  config_overrides:
-    kernel:
-      flavor: "gki"
-
-    gki:
-      android_version: 13
-      kernel_version: "5.15"
-      target_arch: "aarch64"
-
-      driver:
-        project_name: "mydriver"
-        in_tree: false
-        external_src_dir: "${GITHUB_WORKSPACE}/code"
-        module_name: "mydriver.ko"
-        overwrite: true
-```
-
----
-
-## non-GKI Configuration
-
-Enable non-GKI mode:
-
-```yaml
-kernel:
-  flavor: "non_gki"
-```
-
-### Source configuration (`non_gki.source`)
-
-#### Git repository
-
-```yaml
-non_gki:
-  source:
-    type: "repo"
-    repo_url: "https://github.com/vendor/kernel.git"
-    branch: "main"
-```
-
-#### Local directory
-
-```yaml
-non_gki:
-  source:
-    type: "local"
-    local_path: "/absolute/path/to/kernel"
-```
-
-#### ZIP archive
-
-```yaml
-non_gki:
-  source:
-    type: "zip"
-    zip_path: "${GITHUB_WORKSPACE}/kernel.zip"
-    zip_strip_root: true
-```
-
----
-
-### Build configuration (`non_gki.build`)
-
-#### Script mode (recommended)
-
-```yaml
-non_gki:
-  build:
-    mode: "script"
-    script: "build.sh"
-    args: []
-    artifacts_dir: "out"
-```
-
-#### Make mode (optional)
-
-```yaml
-non_gki:
-  build:
-    mode: "make"
-    make:
-      defconfig: "vendor_defconfig"
-      kernel_series: "4.9_plus"
-      toolchain_path_prefix: "/root/toolchain/clang/bin:/root/toolchain/gcc32/bin:/root/toolchain/gcc64/bin"
-```
-
----
-
-### non-GKI compile_commands
-
-non-GKI kernels do not use Bazel.
-
-kade runs:
-
-```bash
-python3 gen_compile_commands.py -d <out_dir>
-```
-
-Override the directory if needed:
-
-```yaml
-compile_commands:
-  non_gki_out_dir: "out/android13-5.15/common"
-```
-
----
-
-## Default CI Flow
-
-By default, the GitHub Action will:
-
-1. Install lyenv
-2. Create and activate a lyenv project
-3. Install the kade plugin
-4. Apply configuration from `kadeflow.yaml`
-5. Execute:
-   - `kade prepare`
-   - `kade deps`
-   - `kade sync`
-   - `kade abi_upstream`
-   - `kade abi` (if symbols provided)
-   - `kade build`
-   - `kade export`
-6. Upload exported artifacts
-
-After running:
-
-```bash
-eval "$(lyenv activate)"
-```
-
-all installed plugins (including `kade`) are available globally.
-
----
-
-## Environment Variable Expansion
-
-All paths in `kadeflow.yaml` support environment variables such as:
-
-- `${GITHUB_WORKSPACE}`
-- `${LYENV_HOME}`
-
-They are expanded automatically before kade runs.
-
----
-
-## License
-
-- Files under the `code` directory are [GPL-2.0-only](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html).
-- All other parts except the `code` directory are [Apache License 2.0](LICENSE).
-
-Defined by the repository owner.
-
----
-
-## Related Projects
-
-- lyenv: https://github.com/systemnb/lyenv
-- lyenv-plugin-center: https://github.com/systemnb/lyenv-plugin-center
----
+- 编译全程在 GitHub 云端，不占用本机资源
+- 免费额度够用（private 仓库 2000 分钟/月）
+- 产物保留 30 天
